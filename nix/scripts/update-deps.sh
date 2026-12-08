@@ -7,7 +7,7 @@
 # This script:
 # 1. Updates nixpkgs flake input
 # 2. Pins cabal.project's index-state to the update time
-# 3. Syncs stack.yaml snapshot with nixpkgs LTS version
+# 3. Syncs stack.yaml snapshot with nixpkgs' Stackage snapshot
 # 4. Checks Hackage for new Cabal versions
 # 5. Regenerates nix package definitions
 
@@ -34,9 +34,9 @@ retry() {
 }
 
 # Temp files for parallel job results
-lts_result=$(mktemp)
+snapshot_result=$(mktemp)
 cabal_result=$(mktemp)
-trap 'rm -f "$lts_result" "$cabal_result"' EXIT
+trap 'rm -f "$snapshot_result" "$cabal_result"' EXIT
 
 #
 # Step 1: Update cabal and flake inputs
@@ -60,24 +60,28 @@ EOF
 echo "Pinned cabal.project to index-state $index_state"
 
 #
-# Step 2: Fetch LTS and Cabal info in parallel
+# Step 2: Fetch the Stackage snapshot and Cabal info in parallel
 #
 echo ""
-echo "=== Fetching LTS and Cabal versions (parallel) ==="
+echo "=== Fetching the Stackage snapshot and Cabal versions (parallel) ==="
 
-# Background job: Get LTS version from the pinned nixpkgs
+# Background job: Get the Stackage snapshot nixpkgs is pinned to
 (
     nixpkgs_src=$(nix flake metadata --json --inputs-from . nixpkgs | jq -r .path)
-    lts_version=$(grep -oP '^# Stackage LTS \K[0-9]+\.[0-9]+' \
-        "$nixpkgs_src/pkgs/development/haskell-modules/configuration-hackage2nix/stackage.yaml" || true)
-    if [[ -z "$lts_version" ]]; then
-        echo "Error: Could not read LTS version from nixpkgs" >&2
+    # nixpkgs follows either an LTS or a Nightly; see SOLVER in its
+    # maintainers/scripts/haskell/update-stackage.sh
+    snapshot=$(sed -n -E \
+        -e '1s/^# Stackage LTS ([0-9]+\.[0-9]+)$/lts-\1/p' \
+        -e '1s/^# Stackage Nightly ([0-9]{4}-[0-9]{2}-[0-9]{2})$/nightly-\1/p' \
+        "$nixpkgs_src/pkgs/development/haskell-modules/configuration-hackage2nix/stackage.yaml")
+    if [[ -z "$snapshot" ]]; then
+        echo "Error: Could not read the Stackage snapshot from nixpkgs" >&2
         exit 1
     fi
 
-    echo "$lts_version" > "$lts_result"
+    echo "$snapshot" > "$snapshot_result"
 ) &
-lts_pid=$!
+snapshot_pid=$!
 
 # Background job: Get latest Cabal versions from Hackage
 (
@@ -90,13 +94,13 @@ lts_pid=$!
 cabal_pid=$!
 
 # Wait for both
-wait "$lts_pid" || { echo "LTS fetch failed"; exit 1; }
+wait "$snapshot_pid" || { echo "Snapshot fetch failed"; exit 1; }
 wait "$cabal_pid" || { echo "Cabal fetch failed"; exit 1; }
 
-lts_version=$(cat "$lts_result")
+snapshot=$(cat "$snapshot_result")
 read -r cabal_latest cabal_syntax_latest < "$cabal_result"
 
-echo "LTS version: $lts_version"
+echo "Stackage snapshot: $snapshot"
 echo "Cabal: $cabal_latest, Cabal-syntax: $cabal_syntax_latest"
 
 #
@@ -105,12 +109,12 @@ echo "Cabal: $cabal_latest, Cabal-syntax: $cabal_syntax_latest"
 echo ""
 echo "=== Updating stack.yaml ==="
 
-current_snapshot=$(grep -oP '^snapshot: lts-\K[0-9]+\.[0-9]+' stack.yaml || echo "")
-if [[ "$current_snapshot" != "$lts_version" ]]; then
-    echo "Updating snapshot: lts-$current_snapshot -> lts-$lts_version"
-    sed -i "s/^snapshot: lts-.*/snapshot: lts-$lts_version/" stack.yaml
+current_snapshot=$(grep -oP '^snapshot: \K\S+' stack.yaml || echo "")
+if [[ "$current_snapshot" != "$snapshot" ]]; then
+    echo "Updating snapshot: $current_snapshot -> $snapshot"
+    sed -i "s/^snapshot: .*/snapshot: $snapshot/" stack.yaml
 else
-    echo "Snapshot already at lts-$lts_version"
+    echo "Snapshot already at $snapshot"
 fi
 
 cabal_current=$(grep -oP "^- Cabal-\\K[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+" stack.yaml || echo "")
