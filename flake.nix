@@ -49,7 +49,6 @@
         pkgs.coreutils
         pkgs.curl
         pkgs.jq
-        pkgs.gh
         pkgs.gnused
         pkgs.gnugrep
         pkgs.gawk
